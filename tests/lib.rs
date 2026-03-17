@@ -5,7 +5,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_work_function() {
-        let mut bedrock = bedrock::new("1.21.130".to_string(), true);
+        let mut bedrock = bedrock::new("1.26.0".to_string(), true);
 
         bedrock.set_auth_callback(|code, url| {
             println!("You can log in with the code {} at {}", code, url);
