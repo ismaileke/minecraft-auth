@@ -18,6 +18,7 @@ reqwest = { version = "0.13.1", default-features = false, features = ["rustls", 
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 uuid = { version = "1.19.0", features = ["v4"] }
+directories = "6.0.0"
 
 # RustCrypto dependencies (optional)
 p256 = { version = "0.13", features = ["ecdsa"], optional = true }
