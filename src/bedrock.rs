@@ -15,9 +15,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use std::process::exit;
 use std::string::String;
 use uuid::Uuid;
+use directories::ProjectDirs;
 
 pub struct Bedrock {
     client: Client,
@@ -56,6 +59,12 @@ pub struct OAuth20Token {
     access_token: String,
     refresh_token: String,
     user_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct AuthCache {
+    refresh_token: String,
+    cached_at_rfc3339: String,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +218,34 @@ impl Bedrock {
         let mut xbox_user_id = String::new();
         let mut user_token = String::new();
 
+        if let Some(cache) = load_auth_cache() {
+            if self.debug {
+                println!("Attempting Microsoft auth using cached refresh token...");
+            }
+
+            match self.oauth20_refresh_token(cache.refresh_token).await {
+                Ok((oauth_token, error_response)) => {
+                    if let Some(token) = oauth_token {
+                        access_token = token.access_token.clone();
+                        save_auth_cache(&token.refresh_token);
+                    } else if let Some(err) = error_response {
+                        if self.debug {
+                            println!(
+                                "Cached refresh token failed ({}): {}",
+                                err.error, err.error_description
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    if self.debug {
+                        println!("Cached refresh token request error: {:?}", e);
+                    }
+                }
+            }
+        }
+
+        if access_token.is_empty() {
         match self.oauth20_connect().await {
             Ok((oauth_connect, error_response)) => {
                 if let Some(oauth_conn) = oauth_connect {
@@ -240,6 +277,7 @@ impl Bedrock {
                 Ok((oauth_token, error_response)) => {
                     if let Some(token) = oauth_token {
                         access_token = token.access_token;
+                        save_auth_cache(&token.refresh_token);
                         break;
                     }
 
@@ -256,6 +294,7 @@ impl Bedrock {
                     break;
                 }
             }
+        }
         }
 
         match self.device_auth(&signing_key, x_b64.clone(), y_b64.clone()).await {
@@ -493,6 +532,48 @@ impl Bedrock {
                     println!("Refresh Token: {}", oauth.refresh_token);
                     println!("User ID: {}", oauth.user_id);
                     println!("<----------------------*");
+                }
+                Ok((Some(oauth), None))
+            }
+            StatusCode::BAD_REQUEST => {
+                let err_response: ErrorResponse = response.json().await?;
+                Ok((None, Some(err_response)))
+            }
+            _ => {
+                let err = ErrorResponse {
+                    error: response.status().to_string(),
+                    error_description: "".to_string(),
+                };
+                Ok((None, Some(err)))
+            }
+        }
+    }
+
+    async fn oauth20_refresh_token(&self, refresh_token: String) -> Result<(Option<OAuth20Token>, Option<ErrorResponse>), Error> {
+        let mut body = HashMap::new();
+        body.insert("client_id", self.client_id);
+        body.insert("scope", "service::user.auth.xboxlive.com::MBI_SSL");
+        body.insert("grant_type", "refresh_token");
+        body.insert("refresh_token", &*refresh_token);
+
+        let response = self
+            .client
+            .post("https://login.live.com/oauth20_token.srf")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .form(&body)
+            .send()
+            .await?;
+
+        match response.status() {
+            StatusCode::OK => {
+                let oauth: OAuth20Token = response.json().await?;
+                if self.debug {
+                    println!("*-- OAuth 2.0 Refresh Token --->");
+                    println!("Expires In: {}", oauth.expires_in);
+                    println!("Scope: {}", oauth.scope);
+                    println!("Access Token: {}", oauth.access_token);
+                    println!("Refresh Token: {}", oauth.refresh_token);
+                    println!("<------------------------------*");
                 }
                 Ok((Some(oauth), None))
             }
@@ -937,4 +1018,33 @@ fn spki_encode_p384(encoded_point: &EncodedPoint384) -> Vec<u8> {
     spki.extend_from_slice(&subject_public_key);
 
     spki
+}
+
+fn auth_cache_path() -> Option<PathBuf> {
+    let dirs = ProjectDirs::from("com", "ismaileke", "minecraft-auth")?;
+    let dir = dirs.data_local_dir().to_path_buf();
+    Some(dir.join("microsoft_auth_cache.json"))
+}
+
+fn load_auth_cache() -> Option<AuthCache> {
+    let path = auth_cache_path()?;
+    let data = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<AuthCache>(&data).ok()
+}
+
+fn save_auth_cache(refresh_token: &str) {
+    let Some(path) = auth_cache_path() else { return };
+    let Some(parent) = path.parent() else { return };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+
+    let cache = AuthCache {
+        refresh_token: refresh_token.to_string(),
+        cached_at_rfc3339: Utc::now().to_rfc3339(),
+    };
+
+    if let Ok(json) = serde_json::to_string_pretty(&cache) {
+        let _ = fs::write(path, json);
+    }
 }
